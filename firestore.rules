@@ -1,0 +1,83 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Fonction helper pour vérifier si l'utilisateur est authentifié
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    // Fonction helper pour obtenir l'email de l'utilisateur
+    // IMPORTANT: Pour que cela fonctionne, vous devez configurer les custom claims
+    // dans Firebase Auth pour inclure l'email dans le token
+    // Utilisez une Cloud Function pour définir: admin.customClaims.email = user.email
+    function getUserEmail() {
+      return request.auth.token.email;
+    }
+    
+    // Fonction helper pour vérifier si l'utilisateur est un admin actif
+    function isActiveAdmin() {
+      let email = getUserEmail();
+      return isAuthenticated() && 
+             email != null &&
+             exists(/databases/$(database)/documents/admins/$(email)) &&
+             get(/databases/$(database)/documents/admins/$(email)).data.active == true;
+    }
+    
+    // Fonction helper pour vérifier si l'utilisateur est superadmin
+    function isSuperadmin() {
+      let email = getUserEmail();
+      return isActiveAdmin() && 
+             email != null &&
+             get(/databases/$(database)/documents/admins/$(email)).data.role == 'superadmin';
+    }
+    
+    // Collection: admins
+    match /admins/{email} {
+      // Lecture: seulement les superadmins peuvent lire tous les admins
+      allow read: if isSuperadmin();
+      
+      // Création: seulement les superadmins peuvent créer des admins
+      allow create: if isSuperadmin() && 
+                       request.resource.data.keys().hasAll(['email', 'role', 'active', 'createdAt']) &&
+                       request.resource.data.email is string &&
+                       request.resource.data.role in ['admin', 'superadmin'] &&
+                       request.resource.data.active is bool;
+      
+      // Mise à jour: seulement les superadmins peuvent modifier les admins
+      allow update: if isSuperadmin() &&
+                       request.resource.data.email is string &&
+                       request.resource.data.role in ['admin', 'superadmin'] &&
+                       request.resource.data.active is bool;
+      
+      // Suppression: seulement les superadmins peuvent supprimer (mais on désactive plutôt)
+      allow delete: if isSuperadmin();
+    }
+    
+    // Collection: settings
+    match /settings/{documentId} {
+      // Lecture: tous les admins actifs peuvent lire les settings
+      allow read: if isActiveAdmin();
+      
+      // Écriture: seulement les superadmins peuvent modifier les settings
+      allow write: if isSuperadmin();
+    }
+    
+    // Collection: accounts
+    match /accounts/{accountId} {
+      // Lecture: tous les admins actifs peuvent lire les comptes
+      allow read: if isActiveAdmin();
+      
+      // Création: tous les admins actifs peuvent créer des comptes
+      allow create: if isActiveAdmin() &&
+                       request.resource.data.createdBy == getUserEmail() &&
+                       request.resource.data.createdAt == request.time;
+      
+      // Mise à jour: seulement les superadmins peuvent modifier les comptes
+      allow update: if isSuperadmin();
+      
+      // Suppression: seulement les superadmins peuvent supprimer les comptes
+      allow delete: if isSuperadmin();
+    }
+  }
+}
